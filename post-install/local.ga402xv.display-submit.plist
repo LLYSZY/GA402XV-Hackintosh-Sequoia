@@ -6,9 +6,8 @@
 	<string>local.ga402xv.display-submit</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/sbin/sysctl</string>
-		<string>-w</string>
-		<string>debug.nvrmfb_flip_latch=2</string>
+		<string>/bin/sh</string>
+		<string>/Library/NullMoth/ga402xv-tune.sh</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

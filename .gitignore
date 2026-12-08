@@ -26,3 +26,7 @@ config.plist
 *.zip
 *.tar.gz
 *.dmg
+
+__pycache__/
+*.pyc
+

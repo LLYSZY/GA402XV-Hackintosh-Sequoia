@@ -17,12 +17,12 @@
 
 | 模块 | 硬件 / 驱动栈 | 状态 | 实测说明 |
 | --- | --- | :---: | --- |
-| **CPU 与电源** | Ryzen 9 7940HS + AMD 27 项内核补丁 + `AMDRyzenCPUPowerManagement` + `ForgedInvariant` | ✅ 正常 | 8 核拓扑、时钟同步与 CPU 名称注入正常 |
-| **独显图形与高刷** | RTX 4060 Laptop (`10DE:28E0`) + **NullMoth 2.9** | ✅ 正常 | 内屏 2560×1600 @ 165 Hz；HDMI 曾验证 4K @ 120 Hz；`debug.nvrmfb_flip_latch=2` 下 10 秒平均提交等待由 `2732 µs` 降至 `249 µs`；本地 1080p60 H.264 `NVDEC` 180 帧 0 错误 |
+| **CPU 与电源** | Ryzen 9 7940HS + AMD 27 项内核补丁 + `AMDRyzenCPUPowerManagement` + `ForgedInvariant` + `GA402XV Power` | ✅ 正常 | 8 核拓扑、时钟同步与温度/功耗传感器正常；自研状态栏工具免密切换安静（`CPB=0, P2=1`，轻载约 `66.6 °C / 11.5 W`）/ 均衡 / 性能三档 |
+| **独显图形、高刷与视频** | RTX 4060 Laptop (`10DE:28E0`) + **NullMoth 2.9** + `libnvcv_iosurface_fix` + `libnvmtl_fix` | ✅ 正常 | 内屏 2560×1600 @ 165 Hz；`debug.nvrmfb_flip_latch=2`（`321 µs` 平均等待）；自研 `IOSurface` 注入层修复 Chrome 1080p60/4K60 H.264/HEVC 硬解崩溃与 Safari / `NVMTLDriver` `SIGSEGV` 闪退 |
 | **触控板与键盘** | I²C 触控板 (`VoodooI2C` 2.9.1 `-vi2c-force-polling`) + `VoodooPS2Controller` | ✅ 正常 | 关闭系统“模拟用力点按”后指针瞬移消失 |
-| **Wi-Fi** | RZ616 / MT7922 (`14C3:0616`) + `YYavicWiFi 0.7.2` | ✅ 正常 | 支持原生系统 Wi-Fi 菜单连接 |
-| **蓝牙** | MT7922 (`0489:E0F6`) + `BlueToolFixup` + `ItlXhciKick` + `/etc/bluetool` 固件 | ⚠️ 基础可用 | 蓝牙开关工作；AirDrop 与 Continuity 未验证 |
-| **音频** | Realtek ALC285 + I²C CS35L41 (`1043:1463`, `layout-id=31`) | ⚠️ 受限 | 内置扬声器可播但声音薄/缺少低音功放初始化；USB-C 外接音箱在测试设备上有 `OutputFellBehind` 异常 |
+| **Wi-Fi** | RZ616 / MT7922 (`14C3:0616`) + `YYavicWiFi 0.7.3`（RX 队列补丁 `1536→512`）+ `ncl=65536` | ✅ 正常 | 支持原生系统 Wi-Fi 菜单连接；已根治早期启动 `mwx0: could not fill data, slot 1364 err 12 (ENOMEM)` 导致的开机断网问题，附开机自愈守护 |
+| **蓝牙** | MT7922 (`0489:E0F6`) + `BlueToolFixup` + `ItlXhciKick` + `/etc/bluetool` 固件 | ⚠️ 基础可用 | 蓝牙开关与配对工作；AirDrop 与 Continuity 未验证 |
+| **音频（内放 + HDMI）** | Realtek ALC285 (`layout-id=33`) + 自研 I²C `GA402XVCS35L41.kext` + `NMHDA.kext` | ✅ 正常 | 双颗 CS35L41 Rev B2 (`0x40`/`0x41`) 全 Halo DSP + `PLL_LOCK=1` 正常发声与自动静音待机；RTX 4060 HDMI/DP 音频通过 `NMHDA` 绑定（需用户自备原厂固件用 `EmbedFirmware.py` 编译） |
 | **UEFI 安全启动** | 保留微软证书 + 自签 OpenCore + Preboot `boot.efi` 布局修复 | ⚠️ 已启动 | 主板 `SecureBoot=1` 下已成功引导 macOS 15.8.1；系统更新后需重新签名 `boot.efi`；Windows 游戏反作弊未实测 |
 | **Radeon 780M 核显** | `1002:15BF` + `nullarc` Sequoia 定时器移植补丁 | 🧪 实验阶段 | 两模块已链接进 24H32 测试内核集合且单元测试全过；主力配置仍屏蔽核显，纯核显桌面与省电静音未实测 |
 
@@ -47,13 +47,20 @@
 ├── patches/
 │   └── sequoia-timer.patch          # nullarc PhxBringup 移植到 macOS 15 的定时器补丁
 ├── post-install/
-│   ├── local.ga402xv.display-submit.plist  # 持久化 debug.nvrmfb_flip_latch=2 开机项
-│   └── nvrm610.conf.example         # NullMoth 2.9 推荐配置文件示例
-└── scripts/
-    ├── check-gpu.sh                 # 只读检查双卡 PCI 枚举与 flip_latch 状态
-    ├── install-mt7922-bt-firmware.sh # 校验 SHA-256 并安全安装 MT7922 蓝牙固件
-    ├── patch-apple-boot-efi-pe.py   # 修复 Apple boot.efi W^X 与 .data 零空隙以通过 UEFI 验签
-    └── audit-sensitive-data.sh      # 提交/打包前敏感数据与违规文件自动审计脚本
+│   ├── local.ga402xv.display-submit.plist  # 开机轮询注入 debug.nvrmfb_flip_latch=2 与默认安静 CPU 档
+│   ├── local.ga402xv.wifi-watchdog.plist   # 可选 Wi-Fi 开机自检与热重启恢复守护项
+│   └── nvrm610.conf.example                # NullMoth 2.9 推荐配置（含 CPU readback/upload 与 ANGLE Metal）
+├── scripts/
+│   ├── check-gpu.sh                        # 只读检查双卡 PCI 枚举与 flip_latch 状态
+│   ├── install-mt7922-bt-firmware.sh       # 校验 SHA-256 并安全安装 MT7922 蓝牙固件
+│   ├── patch-apple-boot-efi-pe.py          # 修复 Apple boot.efi W^X 与 .data 零空隙以通过 UEFI 验签
+│   ├── patch-yyavic-rx-ring.py             # 修复 YYavicWiFi 0.7.3 开机 RX 队列 ENOMEM (1536→512)
+│   └── audit-sensitive-data.sh             # 提交/打包前敏感数据与违规文件自动审计脚本
+└── tools/
+    ├── ga402xv-power/                      # 原生 IOKit CPU 功耗切换 CLI、菜单栏应用与 Wi-Fi 看门狗源码
+    ├── ga402xv-nvdec-fix/                  # 修复 NullMoth 2.9 Chrome HEVC IOSurface==NULL 崩溃源码
+    ├── ga402xv-nvmtl-fix/                  # 全系统 NVMTLDriver IOSurface VM 防护与单元测试源码
+    └── ga402xv-cs35l41/                    # 自研 I²C 双路 CS35L41 低音功放内核驱动与诊断工具源码（不含专有固件）
 ```
 
 ---

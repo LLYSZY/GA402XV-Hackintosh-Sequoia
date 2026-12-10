@@ -1,0 +1,19 @@
+diff --git a/src/phxbringup/PhxBringup.cpp b/src/phxbringup/PhxBringup.cpp
+index 8ff62f9..4529183 100644
+--- a/src/phxbringup/PhxBringup.cpp
++++ b/src/phxbringup/PhxBringup.cpp
+@@ -791,8 +791,13 @@ uint32_t PhxBringup::vmBind(uint32_t handle) {
+     wreg(kRegCtx0StartLo + 2 * vmid + 1, 0);
+     wreg(kRegCtx0EndLo + 2 * vmid, 0xffffffff);
+     wreg(kRegCtx0EndLo + 2 * vmid + 1, 0xf);
+-    if (!vmFlushTlb(vmid))
++    if (!vmFlushTlb(vmid)) {
++        // TLB state unknown: drop the binding so the next submit rebinds and flushes again
++        // instead of reusing c.hw with stale translations.
++        c.hw = 0;
++        h.ctx = 0;
+         return 0;
++    }
+     return vmid;
+ }
+ 

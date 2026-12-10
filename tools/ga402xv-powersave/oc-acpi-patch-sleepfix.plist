@@ -1,0 +1,30 @@
+<!-- Paste into config.plist ACPI > Patch (array). Template only: NOT applied to Partition 9. -->
+<!-- Find _PRW (X1BSVw==) -> XPRW (WFBSVw==), only in SSDT tables INTGPP01 / INTGPP03. -->
+<dict>
+	<key>Comment</key><string>GA402XV SleepFix: _PRW to XPRW (INTGPP01)</string>
+	<key>Count</key><integer>0</integer>
+	<key>Enabled</key><true/>
+	<key>Find</key><data>X1BSVw==</data>
+	<key>Limit</key><integer>0</integer>
+	<key>Mask</key><data></data>
+	<key>OemTableId</key><data>SU5UR1BQMDE=</data>
+	<key>Replace</key><data>WFBSVw==</data>
+	<key>ReplaceMask</key><data></data>
+	<key>Skip</key><integer>0</integer>
+	<key>TableLength</key><integer>20459</integer>
+	<key>TableSignature</key><data>U1NEVA==</data>
+</dict>
+<dict>
+	<key>Comment</key><string>GA402XV SleepFix: _PRW to XPRW (INTGPP03)</string>
+	<key>Count</key><integer>0</integer>
+	<key>Enabled</key><true/>
+	<key>Find</key><data>X1BSVw==</data>
+	<key>Limit</key><integer>0</integer>
+	<key>Mask</key><data></data>
+	<key>OemTableId</key><data>SU5UR1BQMDM=</data>
+	<key>Replace</key><data>WFBSVw==</data>
+	<key>ReplaceMask</key><data></data>
+	<key>Skip</key><integer>0</integer>
+	<key>TableLength</key><integer>38883</integer>
+	<key>TableSignature</key><data>U1NEVA==</data>
+</dict>

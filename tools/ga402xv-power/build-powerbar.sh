@@ -12,6 +12,7 @@ mkdir -p "$APP/Contents/MacOS"
 
 clang -fobjc-arc -O2 -Wall -Wextra -Werror \
     -mmacosx-version-min=14.0 \
+    -I"$SCRIPT_DIR/../ga402xv-ec-ctrl/include" \
     -framework Cocoa -framework IOKit -framework CoreFoundation \
     "$SRC" -o "$BIN"
 

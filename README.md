@@ -17,10 +17,10 @@
 
 | 模块 | 硬件 / 驱动栈 | 状态 | 实测说明 |
 | --- | --- | :---: | --- |
-| **CPU 与电源** | Ryzen 9 7940HS + AMD 27 项内核补丁 + `AMDRyzenCPUPowerManagement` + `ForgedInvariant` + `GA402XV Power` | ✅ 正常 | 8 核拓扑、时钟同步与温度/功耗传感器正常；自研状态栏工具免密切换安静（`CPB=0, P2=1`，轻载约 `66.6 °C / 11.5 W`）/ 均衡 / 性能三档 |
+| **CPU、电源与华硕 EC 控制** | Ryzen 9 7940HS + AMD 27 项内核补丁 + `AMDRyzenCPUPowerManagement` + `ForgedInvariant` + `GA402XVEC.kext` + `GA402XV Power` + `auto-power-daemon` | ✅ 正常 | 8 核拓扑、时钟同步与温度/功耗传感器正常；自研 `GA402XVEC.kext`（`ATKD.WMNB` 桥接，开机默认只读 `debug.ga402xvec_write=0`）支持实机风扇转速读取、PPT 功耗墙（15–65 W 安全限幅）与 80% 充电上限控制，配合 `auto-power-daemon` 实现插电/离电自动省电切换 |
 | **独显图形、高刷与视频** | RTX 4060 Laptop (`10DE:28E0`) + **NullMoth 2.9** + `libnvcv_iosurface_fix` + `libnvmtl_fix` | ✅ 正常 | 内屏 2560×1600 @ 165 Hz；`debug.nvrmfb_flip_latch=2`（`321 µs` 平均等待）；自研 `IOSurface` 注入层修复 Chrome 1080p60/4K60 H.264/HEVC 硬解崩溃与 Safari / `NVMTLDriver` `SIGSEGV` 闪退 |
 | **触控板与键盘** | I²C 触控板 (`VoodooI2C` 2.9.1 `-vi2c-force-polling`) + `VoodooPS2Controller` | ✅ 正常 | 关闭系统“模拟用力点按”后指针瞬移消失 |
-| **Wi-Fi** | RZ616 / MT7922 (`14C3:0616`) + `YYavicWiFi 0.7.3`（RX 队列补丁 `1536→512`）+ `ncl=65536` | ✅ 正常 | 支持原生系统 Wi-Fi 菜单连接；已根治早期启动 `mwx0: could not fill data, slot 1364 err 12 (ENOMEM)` 导致的开机断网问题，附开机自愈守护 |
+| **Wi-Fi** | RZ616 / MT7922 (`14C3:0616`) + `YYavicWiFi 0.7.3`（RX 队列 `1536→512` + `MBUF_WAITOK` 补丁）+ `ncl=65536` | ✅ 正常 | 支持原生系统 Wi-Fi 菜单连接；已从根因修复早期启动 `mwx_buf_fill` 使用 `MBUF_DONTWAIT` 导致的 `err 12 (ENOMEM)` 断网问题，不再受启动时序变化影响 |
 | **蓝牙** | MT7922 (`0489:E0F6`) + `BlueToolFixup` + `ItlXhciKick` + `/etc/bluetool` 固件 | ⚠️ 基础可用 | 蓝牙开关与配对工作；AirDrop 与 Continuity 未验证 |
 | **音频（内放 + HDMI）** | Realtek ALC285 (`layout-id=33`) + 自研 I²C `GA402XVCS35L41.kext` + `NMHDA.kext` | ✅ 正常 | 双颗 CS35L41 Rev B2 (`0x40`/`0x41`) 全 Halo DSP + `PLL_LOCK=1` 正常发声与自动静音待机；RTX 4060 HDMI/DP 音频通过 `NMHDA` 绑定（需用户自备原厂固件用 `EmbedFirmware.py` 编译） |
 | **UEFI 安全启动** | 保留微软证书 + 自签 OpenCore + Preboot `boot.efi` 布局修复 | ⚠️ 已启动 | 主板 `SecureBoot=1` 下已成功引导 macOS 15.8.1；系统更新后需重新签名 `boot.efi`；Windows 游戏反作弊未实测 |
@@ -36,6 +36,7 @@
 │   └── ACPI/                        # 本机全部 6 个已编译 SSDT (.aml)
 ├── acpi/
 │   ├── SSDT-ALIB-Return.dsl         # 修复 GA402XV A026/ALIB 缺返回值问题的源码
+│   ├── SSDT-GA402XV-SleepFix.dsl    # [实验] S0ix 唤醒源 (_PRW) 抑制补丁源码
 │   └── README.md                    # SSDT 用途与 ACPI 重命名详解
 ├── docs/
 │   ├── HARDWARE-AND-BIOS.md         # 硬件规格、机型差异避坑与 BIOS 设置清单
@@ -45,7 +46,9 @@
 │   ├── IGPU-780M-EXPERIMENT.md      # 780M macOS 15 定时器补丁重现实验与边界
 │   └── KNOWN-ISSUES.md              # 已确认局限与待解决事项清单
 ├── patches/
-│   └── sequoia-timer.patch          # nullarc PhxBringup 移植到 macOS 15 的定时器补丁
+│   ├── sequoia-timer.patch          # nullarc PhxBringup 移植到 macOS 15 的定时器补丁
+│   ├── v2-0003-ga402xv-tmx1401-displayid-t7-and-60hz-timing.patch  # [实验] 内置屏 DisplayID T7 与 60Hz 时序补丁
+│   └── v2-0004-phxbringup-vmbind-unbind-on-tlb-flush-failure.patch # [实验] PhxBringup TLB flush 失败回滚补丁
 ├── post-install/
 │   ├── local.ga402xv.display-submit.plist  # 开机轮询注入 debug.nvrmfb_flip_latch=2 与默认安静 CPU 档
 │   ├── local.ga402xv.wifi-watchdog.plist   # 可选 Wi-Fi 开机自检与热重启恢复守护项
@@ -54,10 +57,12 @@
 │   ├── check-gpu.sh                        # 只读检查双卡 PCI 枚举与 flip_latch 状态
 │   ├── install-mt7922-bt-firmware.sh       # 校验 SHA-256 并安全安装 MT7922 蓝牙固件
 │   ├── patch-apple-boot-efi-pe.py          # 修复 Apple boot.efi W^X 与 .data 零空隙以通过 UEFI 验签
-│   ├── patch-yyavic-rx-ring.py             # 修复 YYavicWiFi 0.7.3 开机 RX 队列 ENOMEM (1536→512)
+│   ├── patch-yyavic-rx-ring.py             # 修复 YYavicWiFi 0.7.3 RX 队列 (1536→512) 与 MBUF_WAITOK 根因补丁
 │   └── audit-sensitive-data.sh             # 提交/打包前敏感数据与违规文件自动审计脚本
 └── tools/
-    ├── ga402xv-power/                      # 原生 IOKit CPU 功耗切换 CLI、菜单栏应用与 Wi-Fi 看门狗源码
+    ├── ga402xv-ec-ctrl/                    # 自研华硕 ATKD.WMNB EC 驱动 (GA402XVEC.kext)、ga402xvctl CLI 与单测
+    ├── ga402xv-powersave/                  # 插电/离电自动省电守护 (auto-power-daemon)、电池调优脚本与 115 项仿真单测
+    ├── ga402xv-power/                      # 原生 IOKit + EC 状态栏应用 (GA402XV Power.app)、CPU 功耗 CLI 与看门狗源码
     ├── ga402xv-nvdec-fix/                  # 修复 NullMoth 2.9 Chrome HEVC IOSurface==NULL 崩溃源码
     ├── ga402xv-nvmtl-fix/                  # 全系统 NVMTLDriver IOSurface VM 防护与单元测试源码
     └── ga402xv-cs35l41/                    # 自研 I²C 双路 CS35L41 低音功放内核驱动与诊断工具源码（不含专有固件）

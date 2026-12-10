@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <sys/sysctl.h>
+#include "ga402xvec_abi.h"
 
 enum {
     kSelGetPStateFreqs   = 0x01,
@@ -62,6 +63,12 @@ static NSString *const kNvrmConfPath = @"/Library/GPUBundles/nvmtl/nvrm610.conf"
     NSMenuItem *_cpbToggleItem;
     NSMenuItem *_lp2ToggleItem;
     NSMenuItem *_launchAtLoginItem;
+
+    io_connect_t _ecConn;
+    NSMenuItem *_fanItem;
+    NSMenuItem *_chargeItem;
+    NSMenuItem *_pptItem;
+    uint32_t _lastPPTW;
 
     BOOL _hasLastKnown;
     BOOL _lastCPB;
@@ -230,6 +237,96 @@ static NSString *const kNvrmConfPath = @"/Library/GPUBundles/nvmtl/nvrm610.conf"
     return t;
 }
 
+#pragma mark - GA402XVEC (fan / charge / PPT)
+
+- (void)closeEC {
+    if (_ecConn != IO_OBJECT_NULL) { IOServiceClose(_ecConn); _ecConn = IO_OBJECT_NULL; }
+}
+
+- (BOOL)ensureEC {
+    if (_ecConn != IO_OBJECT_NULL) return YES;
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("GA402XVEC"));
+    if (!svc) return NO;
+    io_connect_t c = IO_OBJECT_NULL;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &c);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS) return NO;
+    _ecConn = c;
+    return YES;
+}
+
+- (BOOL)ecRead:(uint32_t)ident value:(uint32_t *)v {
+    if (![self ensureEC]) return NO;
+    uint64_t in = ident, out = 0; uint32_t n = 1;
+    if (IOConnectCallScalarMethod(_ecConn, kGA402XVEC_Read, &in, 1, &out, &n) != KERN_SUCCESS) {
+        [self closeEC];
+        return NO;
+    }
+    *v = (uint32_t)out;
+    return YES;
+}
+
+- (BOOL)ecWrite:(uint32_t)ident value:(uint32_t)v {
+    if (!ga402xvec_validate_write(ident, &v, 1)) return NO;
+    if (![self ensureEC]) return NO;
+    uint64_t in[2] = { ident, v };
+    return IOConnectCallScalarMethod(_ecConn, kGA402XVEC_Write, in, 2, NULL, NULL) == KERN_SUCCESS;
+}
+
+- (void)ecWriteFailedAlert {
+    [NSApp activateIgnoringOtherApps:YES];
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = @"EC 写入被拒绝";
+    a.informativeText = @"需要先执行 sudo sysctl debug.ga402xvec_write=1，且 GA402XVEC 需要管理员权限。";
+    [a runModal];
+}
+
+- (void)selectCharge:(NSMenuItem *)sender {
+    if (![self ecWrite:GA_ID_CHARGE_LIMIT value:(uint32_t)sender.tag]) [self ecWriteFailedAlert];
+    [self refreshUI];
+}
+
+- (void)selectPPT:(NSMenuItem *)sender {
+    uint32_t w = (uint32_t)sender.tag;
+    if (![self ecWrite:GA_ID_PPT_A0 value:w]) { [self ecWriteFailedAlert]; [self refreshUI]; return; }
+    if (![self ecWrite:GA_ID_PPT_A3 value:w]) {
+        /* PPT is not readable (not in read whitelist); roll A0 back to last known-good value */
+        if (_lastPPTW != 0) [self ecWrite:GA_ID_PPT_A0 value:_lastPPTW];
+        [self ecWriteFailedAlert];
+    } else {
+        _lastPPTW = w;
+    }
+    [self refreshUI];
+}
+
+- (NSMenuItem *)submenuItem:(NSString *)title values:(NSArray<NSNumber *> *)vals fmt:(NSString *)fmt action:(SEL)act {
+    NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    NSMenu *m = [[NSMenu alloc] initWithTitle:title];
+    m.autoenablesItems = NO;
+    for (NSNumber *n in vals) {
+        NSMenuItem *c = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:fmt, n.intValue] action:act keyEquivalent:@""];
+        c.target = self; c.tag = n.integerValue;
+        [m addItem:c];
+    }
+    it.submenu = m;
+    return it;
+}
+
+- (void)refreshEC {
+    BOOL up = [self ensureEC];
+    uint32_t cpu = 0, gpu = 0;
+    BOOL okC = up && [self ecRead:GA_ID_CPU_FAN_RPM value:&cpu] && (cpu & 0x10000u);
+    BOOL okG = up && [self ecRead:GA_ID_GPU_FAN_RPM value:&gpu] && (gpu & 0x10000u);
+    if (okC || okG) {
+        _fanItem.title = [NSString stringWithFormat:@"风扇：CPU %u RPM · GPU %u RPM",
+                          okC ? (cpu & 0xFFFFu) * 100 : 0, okG ? (gpu & 0xFFFFu) * 100 : 0];
+    } else {
+        _fanItem.title = up ? @"风扇：读取失败" : @"风扇：GA402XVEC 未加载";
+    }
+    _chargeItem.enabled = up;
+    _pptItem.enabled = up;
+}
+
 #pragma mark - System & Config Inspection
 
 - (NSString *)flipLatchSummary {
@@ -359,6 +456,16 @@ static NSString *const kNvrmConfPath = @"/Library/GPUBundles/nvmtl/nvrm610.conf"
 
     [_menu addItem:[NSMenuItem separatorItem]];
 
+    _fanItem = [[NSMenuItem alloc] initWithTitle:@"风扇：读取中..." action:nil keyEquivalent:@""];
+    _fanItem.enabled = NO;
+    [_menu addItem:_fanItem];
+    _chargeItem = [self submenuItem:@"充电上限" values:@[@60, @80] fmt:@"%d%%" action:@selector(selectCharge:)];
+    [_menu addItem:_chargeItem];
+    _pptItem = [self submenuItem:@"PPT 功耗墙" values:@[@25, @45, @65] fmt:@"%d W" action:@selector(selectPPT:)];
+    [_menu addItem:_pptItem];
+
+    [_menu addItem:[NSMenuItem separatorItem]];
+
     _launchAtLoginItem = [[NSMenuItem alloc] initWithTitle:@"登录时自动启动"
                                                     action:@selector(toggleLaunchAtLogin:)
                                              keyEquivalent:@""];
@@ -448,6 +555,7 @@ static NSString *const kNvrmConfPath = @"/Library/GPUBundles/nvmtl/nvrm610.conf"
         _perfItem.enabled = NO;
     }
 
+    [self refreshEC];
     _flipLatchItem.title = [self flipLatchSummary];
     _gpuConfigItem.title = [self gpuConfigSummary];
     _launchAtLoginItem.state = [self isLaunchAtLoginEnabled] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -636,6 +744,7 @@ static NSString *const kNvrmConfPath = @"/Library/GPUBundles/nvmtl/nvrm610.conf"
     _pollTimer = nil;
     [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
     [self closeConnection];
+    [self closeEC];
 }
 
 @end

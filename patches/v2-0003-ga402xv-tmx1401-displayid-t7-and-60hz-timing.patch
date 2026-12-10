@@ -1,0 +1,171 @@
+diff --git a/src/amd/phx_dcn_timing.h b/src/amd/phx_dcn_timing.h
+index 0ffbc1e..316d533 100644
+--- a/src/amd/phx_dcn_timing.h
++++ b/src/amd/phx_dcn_timing.h
+@@ -86,6 +86,45 @@ inline int modesFromEdid(const uint8_t *e, uint32_t len, Mode *out, int max) {
+     return n;
+ }
+ 
++// DisplayID 2.0 Type VII detailed timings (data block tag 0x22, 20-byte descriptors), as Linux drm_displayid.c /
++// drm_mode_displayid_detailed. Needed for eDP panels whose high-refresh mode exceeds the 655.35 MHz DTD limit
++// (GA402XV TMX1401: 2560x1600@165 = 777.33 MHz lives only here). All fields stored minus one; pclk in 1 kHz units.
++inline bool modeFromDisplayIdT7(const uint8_t d[20], Mode *m) {
++    const uint32_t pc = (uint32_t)(d[0] | d[1] << 8 | d[2] << 16) + 1;
++    auto f = [&](int o) { return (uint32_t)((d[o] | d[o + 1] << 8) & 0x7fff) + 1; };
++    const uint32_t ha = f(4), hb = f(6), hfp = f(8), hsw = f(10);
++    const uint32_t va = f(12), vb = f(14), vfp = f(16), vsw = f(18);
++    if (d[3] & 0x10) return false;   // interlaced: not supported here
++    if (!ha || !va || hfp + hsw > hb || vfp + vsw > vb) return false;
++    m->pixelKhz = pc;
++    m->hActive = ha; m->hFrontPorch = hfp; m->hSync = hsw; m->hTotal = ha + hb;
++    m->vActive = va; m->vFrontPorch = vfp; m->vSync = vsw; m->vTotal = va + vb;
++    m->hSyncPositive = (d[9] & 0x80) != 0; m->vSyncPositive = (d[17] & 0x80) != 0;
++    return true;
++}
++
++// Walk DisplayID extension blocks (tag 0x70) of an EDID and append Type VII modes. Returns modes appended.
++inline int modesFromDisplayId(const uint8_t *e, uint32_t len, Mode *out, int max) {
++    int n = 0;
++    const uint32_t blocks = len / 128;
++    for (uint32_t b = 1; b < blocks && b <= e[126]; b++) {
++        const uint8_t *x = e + 128 * b;
++        if (x[0] != 0x70) continue;
++        const uint32_t secLen = x[2];                   // DisplayID section bytes (after 0x70 tag + 4-byte header)
++        uint32_t o = 5, end = 5 + secLen; if (end > 127) end = 127;
++        while (o + 3 <= end && n < max) {
++            const uint8_t tag = x[o], plen = x[o + 2];
++            if (!tag && !plen) break;
++            if (o + 3 + plen > end) break;
++            if (tag == 0x22)
++                for (uint32_t k = 0; k + 20 <= plen && n < max; k += 20)
++                    if (modeFromDisplayIdT7(x + o + 3 + k, &out[n])) n++;
++            o += 3 + plen;
++        }
++    }
++    return n;
++}
++
+ // The live OTG timing registers of OTG n, masked to the fields otgRegs computes (so a diff means a real difference).
+ static constexpr uint32_t kDmuSeg2 = 0x34c0, kOtgStride = 0x80;
+ template <typename Rd> OtgRegs readOtg(Rd rd, uint32_t otg) {
+diff --git a/src/amd/rdna3_dcn314_scanout.cpp b/src/amd/rdna3_dcn314_scanout.cpp
+index c8ae992..b2f35d0 100644
+--- a/src/amd/rdna3_dcn314_scanout.cpp
++++ b/src/amd/rdna3_dcn314_scanout.cpp
+@@ -30,11 +30,11 @@ DisplayTimings Dcn314Scanout::compute_native_timings() {
+     t.v_active          = 1600;
+     t.v_front_porch     = 3;
+     t.v_sync_width      = 6;
+-    t.v_back_porch      = 39;
+-    t.v_total           = t.v_active + t.v_front_porch + t.v_sync_width + t.v_back_porch; // 1648
++    t.v_back_porch      = 123;  // TMX1401 EDID DTD: V blank 132
++    t.v_total           = t.v_active + t.v_front_porch + t.v_sync_width + t.v_back_porch; // 1732
+ 
+-    t.refresh_rate_hz   = 120;
+-    t.pixel_clock_hz    = static_cast<uint64_t>(t.h_total) * t.v_total * t.refresh_rate_hz; // 537,907,200 Hz
++    t.refresh_rate_hz   = 60;   // panel modes: 60 (DTD) / 165 (DisplayID T7, needs HBR3)
++    t.pixel_clock_hz    = 282670000ull; // exact EDID pclk (2720*1732*60.002)
+ 
+     return t;
+ }
+diff --git a/src/kext/RDNA3Driver.cpp b/src/kext/RDNA3Driver.cpp
+index 7ce8b36..5bdb283 100644
+--- a/src/kext/RDNA3Driver.cpp
++++ b/src/kext/RDNA3Driver.cpp
+@@ -110,7 +110,7 @@ bool RDNA3Driver::start(IOService *provider) {
+                    m_ipBringupActive ? "SUCCESS" : "DEFERRED");
+     }
+ 
+-    // 5. Configure DCN 3.1.4 Scanout Pipeline for 2560x1600 @ 120Hz eDP panel
++    // 5. Configure DCN 3.1.4 Scanout Pipeline for 2560x1600 @ 60Hz eDP panel (TMX1401 EDID DTD)
+     m_activeTimings = rdna3::Dcn314Scanout::compute_native_timings();
+     DRIVER_LOG("Target eDP Mode: %ux%u @ %uHz (Pixel Clock: %llu Hz)",
+                m_activeTimings.h_active, m_activeTimings.v_active,
+diff --git a/src/kext/RDNA3Framebuffer.cpp b/src/kext/RDNA3Framebuffer.cpp
+index 72a8d74..8a18a1d 100644
+--- a/src/kext/RDNA3Framebuffer.cpp
++++ b/src/kext/RDNA3Framebuffer.cpp
+@@ -46,11 +46,11 @@ void RDNA3Framebuffer::initEdid() {
+     m_edid[24] = 0x0E;
+ 
+     // Detailed Timing Descriptor 1: 2560x1600 @ 120Hz (Pixel Clock 537.9072 MHz -> 53790 -> 0xD21E)
+-    m_edid[54] = 0x1E; m_edid[55] = 0xD2;
++    m_edid[54] = 0x6B; m_edid[55] = 0x6E;   // 282.67 MHz = 28267 (TMX1401 60 Hz DTD)
+     // H Active (2560 = 0xA00) & H Blank (160 = 0x0A0)
+     m_edid[56] = 0x00; m_edid[57] = 0xA0; m_edid[58] = 0xA0;
+     // V Active (1600 = 0x640) & V Blank (48 = 0x030)
+-    m_edid[59] = 0x40; m_edid[60] = 0x30; m_edid[61] = 0x60;
++    m_edid[59] = 0x40; m_edid[60] = 0x84; m_edid[61] = 0x60;   // V blank 132
+     // H Front Porch 48 (0x30), H Sync Width 32 (0x20)
+     m_edid[62] = 0x30; m_edid[63] = 0x20;
+     // V Front Porch 3, V Sync Width 6
+@@ -70,7 +70,7 @@ void RDNA3Framebuffer::initEdid() {
+ 
+     // Descriptor 3: Display Range Limits (V: 48-120Hz, H: 30-250kHz, Max 600MHz)
+     m_edid[90] = 0x00; m_edid[91] = 0x00; m_edid[92] = 0x00; m_edid[93] = 0xFD; m_edid[94] = 0x00;
+-    m_edid[95] = 48;  m_edid[96] = 120; // V rate
++    m_edid[95] = 48;  m_edid[96] = 60;  // V rate (165 only after HBR3 link training)
+     m_edid[97] = 30;  m_edid[98] = 250; // H rate
+     m_edid[99] = 60;  // Pixel clock limit 600 MHz
+ 
+@@ -92,7 +92,7 @@ void RDNA3Framebuffer::configure(RDNA3Driver *driver, uint64_t vramPhys, uint64_
+     m_vramSize     = vramSize;
+     m_width        = width ? width : 2560;
+     m_height       = height ? height : 1600;
+-    m_refreshHz    = refreshHz ? refreshHz : 120;
++    m_refreshHz    = refreshHz ? refreshHz : 60;
+     m_pitchBytes   = m_width * 4;
+     m_displayBytes = static_cast<uint64_t>(m_pitchBytes) * m_height;
+ 
+diff --git a/src/kext/RDNA3UserClient.cpp b/src/kext/RDNA3UserClient.cpp
+index d736e67..5608291 100644
+--- a/src/kext/RDNA3UserClient.cpp
++++ b/src/kext/RDNA3UserClient.cpp
+@@ -70,7 +70,7 @@ IOReturn RDNA3UserClient::handleQueryInfo(void *out, size_t *outSize) {
+     info.max_memory_clock_mhz = 3200;
+     info.display_width      = timings.h_active ? timings.h_active : 2560;
+     info.display_height     = timings.v_active ? timings.v_active : 1600;
+-    info.display_refresh_hz = timings.refresh_rate_hz ? timings.refresh_rate_hz : 120;
++    info.display_refresh_hz = timings.refresh_rate_hz ? timings.refresh_rate_hz : 60;
+ 
+     *reinterpret_cast<r3n_info*>(out) = info;
+     *outSize = sizeof(r3n_info);
+diff --git a/tests/test_displayid_t7.cpp b/tests/test_displayid_t7.cpp
+new file mode 100644
+index 0000000..6ed1516
+--- /dev/null
++++ b/tests/test_displayid_t7.cpp
+@@ -0,0 +1,33 @@
++// v2-0003: DisplayID Type VII parse against the real GA402XV TMX1401 EDID (T:\nullarc-lab\edid).
++#include <cstdio>
++#include <cstring>
++#include "../src/amd/phx_dcn_timing.h"
++using namespace phxtiming;
++static int fails = 0, total = 0;
++#define CHECK(c) do { total++; if (!(c)) { fails++; printf("FAIL %d %s\n", __LINE__, #c); } } while (0)
++static int hx(char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
++static const char *kEdid =
++"00FFFFFFFFFFFF0051B801140000000012200104B51E1378070F91AE5243B0260F5054000000010101010101010101010101010101016B6E00A0A0408460302036002DBC1000001A000000FD0C3AA51F1F4E010A202020202020000000FC00544C3134304144585030322D3000000010000A20202020000A2020202020200139"
++"702079020022001471DC0B85FF099F002F001F003F068300020005002B000627003CA40000810013721A000003013AA5000000000000A50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000AE90";
++int main() {
++    uint8_t e[256]; for (int i = 0; i < 256; i++) e[i] = (uint8_t)(hx(kEdid[2*i]) << 4 | hx(kEdid[2*i+1]));
++    Mode m[8];
++    int nd = modesFromEdid(e, 256, m, 8);
++    CHECK(nd == 1); CHECK(m[0].pixelKhz == 282670); CHECK(m[0].refreshMilliHz() / 1000 == 60);
++    int n7 = modesFromDisplayId(e, 256, m, 8);
++    CHECK(n7 == 1);
++    CHECK(m[0].pixelKhz == 777330);
++    CHECK(m[0].hActive == 2560 && m[0].hTotal == 2720 && m[0].hFrontPorch == 48 && m[0].hSync == 32);
++    CHECK(m[0].vActive == 1600 && m[0].vTotal == 1732 && m[0].vFrontPorch == 3 && m[0].vSync == 6);
++    // 777.330 MHz / (2720*1732) = 165.0018 Hz; EDID pclk has 1 kHz resolution, so allow +-2 mHz
++    CHECK(m[0].refreshMilliHz() >= 164998 && m[0].refreshMilliHz() <= 165002);
++    CHECK((m[0].refreshMilliHz() + 500) / 1000 == 165);
++    OtgRegs r = otgRegs(m[0]);
++    CHECK(r.hTotal == 2719 && r.vTotal == 1731);
++    // truncated / garbage block must not crash or produce modes
++    uint8_t bad[256]; memcpy(bad, e, 256); bad[128 + 7] = 0x7f;   // payload len beyond section
++    CHECK(modesFromDisplayId(bad, 256, m, 8) == 0);
++    CHECK(modesFromDisplayId(e, 128, m, 8) == 0);
++    printf("%d/%d checks passed\n", total - fails, total);
++    return fails ? 1 : 0;
++}

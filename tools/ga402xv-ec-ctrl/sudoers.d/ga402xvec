@@ -1,0 +1,9 @@
+# /etc/sudoers.d/ga402xvec - least privilege for GA402XVPowerBar.
+# Only exact, pre-validated argument lists. No wildcards. Binary must be root:wheel 0755.
+# Validate before install: visudo -cf <this file>
+Cmnd_Alias GA402XV_CMDS = /usr/local/libexec/ga402xvctl charge 60, \
+                          /usr/local/libexec/ga402xvctl charge 80, \
+                          /usr/local/libexec/ga402xvctl ppt 25, \
+                          /usr/local/libexec/ga402xvctl ppt 45, \
+                          /usr/local/libexec/ga402xvctl ppt 65
+%admin ALL=(root) NOPASSWD: GA402XV_CMDS
